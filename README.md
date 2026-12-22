@@ -1,3 +1,8 @@
+> **Modified Fork Notice (AGPL-3.0, 2026-12-23):**
+> This is an unofficial modified fork of [Koimsurai/Arke](https://github.com/Koimsurai/Arke) maintained by [Steve11ex](https://github.com/Steve11ex).
+> **What changed:** Added an in-process native GPUI **File Picker Window** (`crates/app/src/picker_host.rs`, `crates/app/src/workspace/picker.rs`) and a companion global Windhawk mod ([`windhawk/`](windhawk/README.md)) so any Windows app's Open / Save As / Pick Folder dialog opens directly in Arke without Explorer.
+> Licensed under **AGPL-3.0-only**, preserving all original copyright notices (`LICENSE`, `NOTICE`).
+
 <p align="center"><img src="crates/app/assets/brand/arke.svg" width="96" alt="Arke logo"></p>
 
 <h1 align="center">Arke</h1>

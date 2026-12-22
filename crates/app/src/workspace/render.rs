@@ -30,6 +30,7 @@ impl Render for Workspace {
         self.last_viewport_width = window.viewport_size().width;
         self.sync_window_title(window, cx);
         self.publish_api_state(window, cx);
+        self.sync_picker_state(cx);
         self.drop_stale_menu();
         let place_menu = self.render_place_menu(cx);
         // Tooltips stay hidden under a menu and while the layout editor is open (its layer
@@ -440,6 +441,19 @@ impl Workspace {
                 .h_full()
                 .child(div().flex().flex_1().min_h_0().min_w_0().child(content))
                 .child(dock)
+                .into_any_element(),
+            None => content,
+        };
+        // Native file picker footer directly below the file list (`workspace/picker.rs`).
+        let content = match self.render_picker_bar(window, cx) {
+            Some(bar) => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(div().flex().flex_1().min_h_0().min_w_0().child(content))
+                .child(bar)
                 .into_any_element(),
             None => content,
         };

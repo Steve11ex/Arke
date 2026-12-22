@@ -1,3 +1,8 @@
+> **修改版 Fork 声明（AGPL-3.0，2026-12-23）：**
+> 本仓库是基于 [Koimsurai/Arke](https://github.com/Koimsurai/Arke) 的非官方修改版，由 [Steve11ex](https://github.com/Steve11ex) 维护。
+> **改动内容**：在 Arke 常驻进程内原生新增了一体化的 **GPUI 文件选择器窗口**（`crates/app/src/picker_host.rs`、`crates/app/src/workspace/picker.rs`），并配套提供全局 Windhawk 模组（见 [`windhawk/`](windhawk/README.md)），可在微信及全局 Windows 软件中直接用 Arke 替代系统文件打开/保存/选文件夹对话框。
+> 本修改版继续遵循 **AGPL-3.0-only** 协议开源，完整保留原仓库的 `LICENSE` 与 `NOTICE`。
+
 <p align="center"><img src="crates/app/assets/brand/arke.svg" width="96" alt="Arke 标志"></p>
 
 <h1 align="center">Arke</h1>

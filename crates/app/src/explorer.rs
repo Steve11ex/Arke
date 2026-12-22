@@ -778,6 +778,8 @@ pub(crate) enum ExplorerEvent {
     NetLogin(PathBuf),
     /// Extracting an archive needs its password (Workspace asks, then calls `extract_archive`).
     ArchivePassword(crate::archive_password::PasswordAsk),
+    /// In picker mode: double-clicking or pressing Enter on file(s) confirms the selection.
+    PickerActivate(Vec<PathBuf>),
     /// Moved to another folder (recorded in Recent).
     /// Arrived at a folder; `stepped` when the history recorded a step back to where it was.
     /// `kind` is how it got there (a history menu jump moves the timeline only once it lands).
@@ -1085,6 +1087,8 @@ pub(crate) struct Explorer {
     /// instead ([`ExplorerEvent::LockedNav`]), and its own back and forward are off. Set by the
     /// workspace.
     pub(crate) locked: bool,
+    /// When set, activating files emits `ExplorerEvent::PickerActivate` instead of launching them.
+    pub(crate) picker_mode: Option<()>,
     pub(crate) sort: SortSpec,
     /// Per-folder view memory as this tab sees it (`explorer/folder_view.rs`).
     folder_view: folder_view::State,
@@ -1548,6 +1552,7 @@ impl Explorer {
             page: None,
             global_nav: None,
             locked: false,
+            picker_mode: None,
             sort: defaults.0,
             // A benchmark measures a fixed view, never one saved by the user
             folder_view: folder_view::State::new(

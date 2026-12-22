@@ -307,6 +307,9 @@ impl Workspace {
             ExplorerEvent::Arrived { dir, names } => {
                 self.select_arrived_beside(tab_ix, pane_ix, dir, names, cx);
             }
+            ExplorerEvent::PickerActivate(paths) => {
+                self.on_picker_activate(paths, window, cx);
+            }
         }
     }
 

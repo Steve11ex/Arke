@@ -660,7 +660,11 @@ impl Explorer {
                 .map(|(path, _)| path)
                 .collect();
             if files.len() > 1 {
-                self.open_files(files, cx);
+                if self.picker_mode.is_some() {
+                    cx.emit(ExplorerEvent::PickerActivate(files));
+                } else {
+                    self.open_files(files, cx);
+                }
                 return;
             }
         }
@@ -787,6 +791,8 @@ impl Explorer {
         }
         if is_dir {
             self.navigate(path, NavKind::New, cx);
+        } else if self.picker_mode.is_some() {
+            cx.emit(ExplorerEvent::PickerActivate(vec![path]));
         } else {
             self.open_file(path, cx);
         }

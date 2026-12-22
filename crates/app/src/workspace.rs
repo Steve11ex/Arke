@@ -42,6 +42,7 @@ mod nav;
 mod pages;
 mod palette_overlay;
 mod panes;
+mod picker;
 pub(crate) mod pindrop;
 mod place_rename;
 mod rail;
@@ -512,6 +513,8 @@ pub(crate) struct Workspace {
     start_clock: StartClock,
     /// What "Read status line" said last (`status_read.rs`).
     status_said: status_read::StatusSaid,
+    /// Active native file picker session when this window is opened as a picker dialog.
+    pub(crate) picker: Option<picker::PickerState>,
 }
 
 impl Workspace {
@@ -750,6 +753,7 @@ impl Workspace {
             look_seen: theme::look(),
             start_clock: StartClock::for_window(started_at),
             status_said: status_read::StatusSaid::default(),
+            picker: None,
         };
         let pane = this.make_pane(start_path, bench, started_at, window, cx);
         this.tabs.push(Tab::new(pane));

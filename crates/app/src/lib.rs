@@ -131,6 +131,7 @@ mod page_filter;
 mod palette;
 #[cfg(windows)]
 mod phone_host;
+mod picker_host;
 // Where Arke keeps its files; part of the platform layer (`platform/src/paths.rs`)
 use platform::paths;
 mod place_names;
@@ -634,6 +635,7 @@ fn app_main(mut args: Args) {
             follow_drive_removals(cx, &services);
         }
         if resident && bench.is_none() {
+            picker_host::start(cx, &services);
             install_tray(cx, &services, &store);
             follow_autostart_setting(&store, &services, cx);
             follow_takeover_setting(&store, &services, cx);

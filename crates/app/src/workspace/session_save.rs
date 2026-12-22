@@ -194,7 +194,10 @@ impl Workspace {
     /// navigate), beside every other open window's (`session.rs`). Skipped until settings are
     /// loaded and the startup switch is done, so the previous session is not overwritten.
     pub(super) fn save_session_if_changed(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.startup != Startup::Done || !SettingsStore::global(cx).read(cx).loaded {
+        if self.is_picker()
+            || self.startup != Startup::Done
+            || !SettingsStore::global(cx).read(cx).loaded
+        {
             return;
         }
         // Nothing changed (the usual frame): no snapshot is built. A saved session is never

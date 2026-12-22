@@ -415,6 +415,44 @@ pub(crate) fn open_explorer_window(
     Some(handle)
 }
 
+/// Opens a dedicated native Arke GPUI window in file picker mode (for global Windhawk integration).
+pub(crate) fn open_picker_window(
+    cx: &mut App,
+    services: &Services,
+    req: crate::picker_host::PickRequest,
+    reply: flume::Sender<crate::picker_host::PickResponse>,
+) -> bool {
+    let path = if !req.initial_dir.as_os_str().is_empty() && req.initial_dir.is_dir() {
+        req.initial_dir.clone()
+    } else {
+        home_folder()
+    };
+    let picker_size = size(theme::scaled_px(1020.), theme::scaled_px(660.));
+    let start = WindowStart {
+        path,
+        default: false,
+        session: None,
+        bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            picker_size,
+            cx,
+        ))),
+        display: None,
+        focus: true,
+        asked: AskedFolder::Plain,
+    };
+    let Some(handle) = open_workspace_window(cx, services, start, None, Instant::now(), None)
+    else {
+        return false;
+    };
+    let _ = handle.update(cx, |ws, window, cx| {
+        ws.enable_picker(req, reply, window, cx);
+        bring_to_front(window, None);
+    });
+    cx.activate(true);
+    true
+}
+
 /// A window for a tab dragged out of another one, at `bounds` (screen coordinates), whatever
 /// single window mode says: the drag asked for a window.
 pub(crate) fn open_moved_tab_window(

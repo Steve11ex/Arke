@@ -2,7 +2,7 @@
 // @id              arke-file-picker
 // @name            Arke File Picker
 // @description     Globally replaces Open, Save As, and Pick Folder dialogs with Arke's native built-in GPUI file picker window.
-// @version         4.0.0
+// @version         4.0.1
 // @author          Arke File Picker
 // @include         *
 // @architecture    x86-64
@@ -582,19 +582,25 @@ public:
             chosenPaths_ = std::move(res.paths);
             fileTypeIndex_ = res.filterIndex;
             usedArke_ = true;
-            HRESULT hr = S_OK;
+            bool rejected = false;
             auto snap = listeners_;
             for (auto& kv : snap) if (kv.second) kv.second->AddRef();
             for (auto& kv : snap) {
                 if (kv.second) {
-                    if (hr == S_OK) kv.second->OnSelectionChange(this);
-                    if (hr == S_OK) hr = kv.second->OnFileOk(this);
+                    if (!rejected) {
+                        kv.second->OnSelectionChange(this);
+                        // Per MSDN IFileDialogEvents::OnFileOk: only S_FALSE rejects;
+                        // S_OK and E_NOTIMPL (used by Chromium/Electron apps like QQ) accept.
+                        HRESULT evHr = kv.second->OnFileOk(this);
+                        if (evHr == S_FALSE) rejected = true;
+                    }
                     kv.second->Release();
                 }
             }
-            if (hr != S_OK) {
-                chosenPaths_.clear(); usedArke_ = false;
-                return SUCCEEDED(hr) ? HRESULT_FROM_WIN32(ERROR_CANCELLED) : hr;
+            if (rejected) {
+                chosenPaths_.clear();
+                usedArke_ = false;
+                return HRESULT_FROM_WIN32(ERROR_CANCELLED);
             }
             return S_OK;
         }
@@ -749,19 +755,23 @@ public:
             chosenPath_ = res.paths.front();
             fileTypeIndex_ = res.filterIndex;
             usedArke_ = true;
-            HRESULT hr = S_OK;
+            bool rejected = false;
             auto snap = listeners_;
             for (auto& kv : snap) if (kv.second) kv.second->AddRef();
             for (auto& kv : snap) {
                 if (kv.second) {
-                    if (hr == S_OK) kv.second->OnSelectionChange(this);
-                    if (hr == S_OK) hr = kv.second->OnFileOk(this);
+                    if (!rejected) {
+                        kv.second->OnSelectionChange(this);
+                        HRESULT evHr = kv.second->OnFileOk(this);
+                        if (evHr == S_FALSE) rejected = true;
+                    }
                     kv.second->Release();
                 }
             }
-            if (hr != S_OK) {
-                chosenPath_.clear(); usedArke_ = false;
-                return SUCCEEDED(hr) ? HRESULT_FROM_WIN32(ERROR_CANCELLED) : hr;
+            if (rejected) {
+                chosenPath_.clear();
+                usedArke_ = false;
+                return HRESULT_FROM_WIN32(ERROR_CANCELLED);
             }
             return S_OK;
         }

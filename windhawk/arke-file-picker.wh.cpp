@@ -2,7 +2,7 @@
 // @id              arke-file-picker
 // @name            Arke File Picker
 // @description     Globally replaces Open, Save As, and Pick Folder dialogs with Arke's native built-in GPUI file picker window.
-// @version         4.0.1
+// @version         4.1.0
 // @author          Arke File Picker
 // @include         *
 // @architecture    x86-64
@@ -511,9 +511,434 @@ HRESULT CreateShellItemForPath(const std::wstring& path, bool mayNotExist, IShel
 // COM Dialog Proxies
 // ============================================================================
 
+template <typename Owner>
+class FileDialog2Bridge final : public IFileDialog2 {
+    Owner* owner_;
+public:
+    explicit FileDialog2Bridge(Owner* owner) : owner_(owner) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override { return owner_->QueryInterface(riid, ppv); }
+    ULONG STDMETHODCALLTYPE AddRef() override { return owner_->AddRef(); }
+    ULONG STDMETHODCALLTYPE Release() override { return owner_->Release(); }
+    HRESULT STDMETHODCALLTYPE Show(HWND hwndOwner) override { return owner_->Show(hwndOwner); }
+    HRESULT STDMETHODCALLTYPE SetFileTypes(UINT n, const COMDLG_FILTERSPEC* f) override { return owner_->SetFileTypes(n, f); }
+    HRESULT STDMETHODCALLTYPE SetFileTypeIndex(UINT i) override { return owner_->SetFileTypeIndex(i); }
+    HRESULT STDMETHODCALLTYPE GetFileTypeIndex(UINT* p) override { return owner_->GetFileTypeIndex(p); }
+    HRESULT STDMETHODCALLTYPE Advise(IFileDialogEvents* ev, DWORD* c) override { return owner_->Advise(ev, c); }
+    HRESULT STDMETHODCALLTYPE Unadvise(DWORD c) override { return owner_->Unadvise(c); }
+    HRESULT STDMETHODCALLTYPE SetOptions(FILEOPENDIALOGOPTIONS f) override { return owner_->SetOptions(f); }
+    HRESULT STDMETHODCALLTYPE GetOptions(FILEOPENDIALOGOPTIONS* p) override { return owner_->GetOptions(p); }
+    HRESULT STDMETHODCALLTYPE SetDefaultFolder(IShellItem* i) override { return owner_->SetDefaultFolder(i); }
+    HRESULT STDMETHODCALLTYPE SetFolder(IShellItem* i) override { return owner_->SetFolder(i); }
+    HRESULT STDMETHODCALLTYPE GetFolder(IShellItem** p) override { return owner_->GetFolder(p); }
+    HRESULT STDMETHODCALLTYPE GetCurrentSelection(IShellItem** p) override { return owner_->GetCurrentSelection(p); }
+    HRESULT STDMETHODCALLTYPE SetFileName(LPCWSTR n) override { return owner_->SetFileName(n); }
+    HRESULT STDMETHODCALLTYPE GetFileName(LPWSTR* n) override { return owner_->GetFileName(n); }
+    HRESULT STDMETHODCALLTYPE SetTitle(LPCWSTR t) override { return owner_->SetTitle(t); }
+    HRESULT STDMETHODCALLTYPE SetOkButtonLabel(LPCWSTR t) override { return owner_->SetOkButtonLabel(t); }
+    HRESULT STDMETHODCALLTYPE SetFileNameLabel(LPCWSTR t) override { return owner_->SetFileNameLabel(t); }
+    HRESULT STDMETHODCALLTYPE GetResult(IShellItem** p) override { return owner_->GetResult(p); }
+    HRESULT STDMETHODCALLTYPE AddPlace(IShellItem* i, FDAP f) override { return owner_->AddPlace(i, f); }
+    HRESULT STDMETHODCALLTYPE SetDefaultExtension(LPCWSTR e) override { return owner_->SetDefaultExtension(e); }
+    HRESULT STDMETHODCALLTYPE Close(HRESULT hr) override { return owner_->Close(hr); }
+    HRESULT STDMETHODCALLTYPE SetClientGuid(REFGUID g) override { return owner_->SetClientGuid(g); }
+    HRESULT STDMETHODCALLTYPE ClearClientData() override { return owner_->ClearClientData(); }
+    HRESULT STDMETHODCALLTYPE SetFilter(IShellItemFilter* f) override { return owner_->SetFilter(f); }
+    HRESULT STDMETHODCALLTYPE SetCancelButtonLabel(LPCWSTR pszLabel) override { return owner_->ForwardSetCancelButtonLabel(pszLabel); }
+    HRESULT STDMETHODCALLTYPE SetNavigationRoot(IShellItem* psi) override { return owner_->ForwardSetNavigationRoot(psi); }
+};
+
+std::wstring ModuleNameFromAddr(void* addr) {
+    HMODULE mod = nullptr;
+    if (!addr || !GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(addr), &mod) || !mod) {
+        return L"<unknown>";
+    }
+    wchar_t path[MAX_PATH] = {};
+    DWORD n = GetModuleFileNameW(mod, path, MAX_PATH);
+    if (n == 0) return L"<unknown>";
+    return PathFindFileNameW(path);
+}
+
+void LogUnknownQi(const wchar_t* tag, REFIID riid) {
+    if (!GetSettingsCopy().debugLog) return;
+    wchar_t buf[64] = {};
+    StringFromGUID2(riid, buf, 64);
+    Wh_Log(L"[ArkePicker] %ls QueryInterface passthrough IID=%ls", tag, buf);
+}
+
+void LogQi(const wchar_t* tag, REFIID riid, const wchar_t* kind, void* retAddr) {
+    if (!GetSettingsCopy().debugLog) return;
+    wchar_t buf[64] = {};
+    StringFromGUID2(riid, buf, 64);
+    Wh_Log(L"[ArkePicker] %ls QI(%ls) IID=%ls from=%ls", tag, kind, buf, ModuleNameFromAddr(retAddr).c_str());
+}
+
+void LogGuidPair(const wchar_t* tag, REFGUID g1, REFIID g2, void* retAddr) {
+    if (!GetSettingsCopy().debugLog) return;
+    wchar_t b1[64] = {}, b2[64] = {};
+    StringFromGUID2(g1, b1, 64);
+    StringFromGUID2(g2, b2, 64);
+    Wh_Log(L"[ArkePicker] %ls svc=%ls riid=%ls from=%ls", tag, b1, b2, ModuleNameFromAddr(retAddr).c_str());
+}
+
+template <typename Owner>
+class ServiceProviderBridge final : public IServiceProvider {
+    Owner* owner_;
+public:
+    explicit ServiceProviderBridge(Owner* owner) : owner_(owner) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override { return owner_->QueryInterface(riid, ppv); }
+    ULONG STDMETHODCALLTYPE AddRef() override { return owner_->AddRef(); }
+    ULONG STDMETHODCALLTYPE Release() override { return owner_->Release(); }
+    HRESULT STDMETHODCALLTYPE QueryService(REFGUID guidService, REFIID riid, void** ppv) override {
+        LogGuidPair(L"IServiceProvider::QueryService", guidService, riid, __builtin_return_address(0));
+        return owner_->ForwardQueryService(guidService, riid, ppv);
+    }
+};
+
+template <typename Owner>
+class OleWindowBridge final : public IOleWindow {
+    Owner* owner_;
+public:
+    explicit OleWindowBridge(Owner* owner) : owner_(owner) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override { return owner_->QueryInterface(riid, ppv); }
+    ULONG STDMETHODCALLTYPE AddRef() override { return owner_->AddRef(); }
+    ULONG STDMETHODCALLTYPE Release() override { return owner_->Release(); }
+    HRESULT STDMETHODCALLTYPE GetWindow(HWND* phwnd) override {
+        HRESULT hr = owner_->ForwardGetWindow(phwnd);
+        if (GetSettingsCopy().debugLog) {
+            Wh_Log(L"[ArkePicker] IOleWindow::GetWindow hr=0x%08lX hwnd=0x%p from=%ls",
+                   static_cast<unsigned long>(hr), phwnd ? *phwnd : nullptr,
+                   ModuleNameFromAddr(__builtin_return_address(0)).c_str());
+        }
+        return hr;
+    }
+    HRESULT STDMETHODCALLTYPE ContextSensitiveHelp(BOOL fEnterMode) override {
+        return owner_->ForwardContextSensitiveHelp(fEnterMode);
+    }
+};
+
+HRESULT CreateShellItemArrayFromPaths(const std::vector<std::wstring>& paths, IShellItemArray** ppenum) {
+    if (!ppenum) return E_POINTER;
+    *ppenum = nullptr;
+    if (paths.empty()) return E_FAIL;
+    std::vector<PCIDLIST_ABSOLUTE> pidls;
+    HRESULT hr = S_OK;
+    for (const auto& path : paths) {
+        PIDLIST_ABSOLUTE pidl = nullptr;
+        hr = SHParseDisplayName(path.c_str(), nullptr, &pidl, 0, nullptr);
+        if (FAILED(hr) || !pidl) { hr = FAILED(hr) ? hr : E_FAIL; break; }
+        pidls.push_back(pidl);
+    }
+    if (SUCCEEDED(hr)) hr = SHCreateShellItemArrayFromIDLists(static_cast<UINT>(pidls.size()), pidls.data(), ppenum);
+    for (PCIDLIST_ABSOLUTE p : pidls) CoTaskMemFree(const_cast<PIDLIST_ABSOLUTE>(p));
+    return hr;
+}
+
+std::wstring ParentFolderOf(const std::wstring& path) {
+    DWORD a = GetFileAttributesW(path.c_str());
+    if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) return path;
+    size_t s = path.find_last_of(L"\\/");
+    if (s == std::wstring::npos) return path;
+    return path.substr(0, s == 2 ? 3 : s);
+}
+
+class ArkeEnumIDList final : public IEnumIDList {
+    std::atomic<ULONG> refs_{1};
+    std::vector<PITEMID_CHILD> items_;
+    size_t index_ = 0;
+    ~ArkeEnumIDList() { for (auto* p : items_) ILFree(p); }
+public:
+    explicit ArkeEnumIDList(const std::vector<std::wstring>& paths) {
+        for (const auto& path : paths) {
+            PIDLIST_ABSOLUTE full = nullptr;
+            if (SUCCEEDED(SHParseDisplayName(path.c_str(), nullptr, &full, 0, nullptr)) && full) {
+                PITEMID_CHILD child = ILCloneChild(ILFindLastID(full));
+                if (child) items_.push_back(child);
+                CoTaskMemFree(full);
+            }
+        }
+    }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        *ppv = nullptr;
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_IEnumIDList)) {
+            *ppv = static_cast<IEnumIDList*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++refs_; }
+    ULONG STDMETHODCALLTYPE Release() override { ULONG n = --refs_; if (n == 0) delete this; return n; }
+    HRESULT STDMETHODCALLTYPE Next(ULONG celt, PITEMID_CHILD* rgelt, ULONG* pceltFetched) override {
+        if (!rgelt) return E_POINTER;
+        ULONG fetched = 0;
+        while (fetched < celt && index_ < items_.size()) {
+            rgelt[fetched] = ILCloneChild(items_[index_++]);
+            ++fetched;
+        }
+        if (pceltFetched) *pceltFetched = fetched;
+        return fetched == celt ? S_OK : S_FALSE;
+    }
+    HRESULT STDMETHODCALLTYPE Skip(ULONG celt) override {
+        index_ = std::min(items_.size(), index_ + static_cast<size_t>(celt));
+        return index_ < items_.size() ? S_OK : S_FALSE;
+    }
+    HRESULT STDMETHODCALLTYPE Reset() override { index_ = 0; return S_OK; }
+    HRESULT STDMETHODCALLTYPE Clone(IEnumIDList** ppenum) override {
+        if (!ppenum) return E_POINTER;
+        *ppenum = nullptr;
+        return E_NOTIMPL;
+    }
+};
+
+class ArkeShellView final : public IShellView, public IFolderView2 {
+    std::atomic<ULONG> refs_{1};
+    std::vector<std::wstring> paths_;
+    HWND hwnd_ = nullptr;
+    ~ArkeShellView() = default;
+
+    HRESULT BindSelection(REFIID riid, void** ppv) {
+        if (!ppv) return E_POINTER;
+        *ppv = nullptr;
+        if (IsEqualIID(riid, IID_IEnumIDList)) {
+            *ppv = new ArkeEnumIDList(paths_);
+            return S_OK;
+        }
+        IShellItemArray* arr = nullptr;
+        HRESULT hr = CreateShellItemArrayFromPaths(paths_, &arr);
+        if (FAILED(hr) || !arr) return FAILED(hr) ? hr : E_FAIL;
+        if (IsEqualIID(riid, IID_IShellItemArray) || IsEqualIID(riid, IID_IUnknown)) {
+            *ppv = arr;
+            return S_OK;
+        }
+        hr = arr->BindToHandler(nullptr, BHID_DataObject, riid, ppv);
+        arr->Release();
+        return hr;
+    }
+
+public:
+    ArkeShellView(std::vector<std::wstring> paths, HWND hwnd) : paths_(std::move(paths)), hwnd_(hwnd) {}
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        *ppv = nullptr;
+        void* caller = __builtin_return_address(0);
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_IOleWindow) || IsEqualIID(riid, IID_IShellView)) {
+            LogQi(L"ArkeShellView", riid, L"IShellView", caller);
+            *ppv = static_cast<IShellView*>(this);
+            AddRef();
+            return S_OK;
+        }
+        if (IsEqualIID(riid, IID_IFolderView) || IsEqualIID(riid, IID_IFolderView2)) {
+            LogQi(L"ArkeShellView", riid, L"IFolderView2", caller);
+            *ppv = static_cast<IFolderView2*>(this);
+            AddRef();
+            return S_OK;
+        }
+        LogQi(L"ArkeShellView", riid, L"unknown", caller);
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++refs_; }
+    ULONG STDMETHODCALLTYPE Release() override { ULONG n = --refs_; if (n == 0) delete this; return n; }
+
+    // IOleWindow
+    HRESULT STDMETHODCALLTYPE GetWindow(HWND* phwnd) override {
+        if (!phwnd) return E_POINTER;
+        *phwnd = hwnd_;
+        return hwnd_ ? S_OK : E_FAIL;
+    }
+    HRESULT STDMETHODCALLTYPE ContextSensitiveHelp(BOOL) override { return E_NOTIMPL; }
+
+    // IShellView
+    HRESULT STDMETHODCALLTYPE TranslateAccelerator(MSG*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE EnableModeless(BOOL) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE UIActivate(UINT) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE Refresh() override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE CreateViewWindow(IShellView*, LPCFOLDERSETTINGS, IShellBrowser*, RECT*, HWND*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE DestroyViewWindow() override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE GetCurrentInfo(LPFOLDERSETTINGS) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE AddPropertySheetPages(DWORD, LPFNSVADDPROPSHEETPAGE, LPARAM) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SaveViewState() override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE SelectItem(PCUITEMID_CHILD, SVSIF) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE GetItemObject(UINT uItem, REFIID riid, void** ppv) override {
+        if (GetSettingsCopy().debugLog) {
+            wchar_t b[64] = {}; StringFromGUID2(riid, b, 64);
+            Wh_Log(L"[ArkePicker] ArkeShellView::GetItemObject uItem=0x%X riid=%ls", uItem, b);
+        }
+        UINT type = uItem & SVGIO_TYPE_MASK;
+        if (type == SVGIO_SELECTION || type == SVGIO_ALLVIEW) return BindSelection(riid, ppv);
+        return E_NOTIMPL;
+    }
+
+    // IFolderView
+    HRESULT STDMETHODCALLTYPE GetCurrentViewMode(UINT* p) override { if (!p) return E_POINTER; *p = FVM_DETAILS; return S_OK; }
+    HRESULT STDMETHODCALLTYPE SetCurrentViewMode(UINT) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE GetFolder(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        *ppv = nullptr;
+        if (paths_.empty()) return E_FAIL;
+        std::wstring dir = ParentFolderOf(paths_.front());
+        IShellItem* psi = nullptr;
+        HRESULT hr = SHCreateItemFromParsingName(dir.c_str(), nullptr, IID_PPV_ARGS(&psi));
+        if (FAILED(hr) || !psi) return FAILED(hr) ? hr : E_FAIL;
+        if (IsEqualIID(riid, IID_IShellItem) || IsEqualIID(riid, IID_IUnknown)) {
+            *ppv = psi;
+            return S_OK;
+        }
+        hr = psi->BindToHandler(nullptr, BHID_SFObject, riid, ppv);
+        psi->Release();
+        return hr;
+    }
+    HRESULT STDMETHODCALLTYPE Item(int iItemIndex, PITEMID_CHILD* ppidl) override {
+        if (!ppidl) return E_POINTER;
+        *ppidl = nullptr;
+        if (iItemIndex < 0 || static_cast<size_t>(iItemIndex) >= paths_.size()) return E_INVALIDARG;
+        PIDLIST_ABSOLUTE full = nullptr;
+        HRESULT hr = SHParseDisplayName(paths_[iItemIndex].c_str(), nullptr, &full, 0, nullptr);
+        if (FAILED(hr) || !full) return FAILED(hr) ? hr : E_FAIL;
+        *ppidl = ILCloneChild(ILFindLastID(full));
+        CoTaskMemFree(full);
+        return *ppidl ? S_OK : E_OUTOFMEMORY;
+    }
+    HRESULT STDMETHODCALLTYPE ItemCount(UINT uFlags, int* pcItems) override {
+        if (!pcItems) return E_POINTER;
+        *pcItems = static_cast<int>(paths_.size());
+        if (GetSettingsCopy().debugLog) Wh_Log(L"[ArkePicker] ArkeShellView::ItemCount flags=0x%X -> %d", uFlags, *pcItems);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Items(UINT uFlags, REFIID riid, void** ppv) override {
+        if (GetSettingsCopy().debugLog) {
+            wchar_t b[64] = {}; StringFromGUID2(riid, b, 64);
+            Wh_Log(L"[ArkePicker] ArkeShellView::Items flags=0x%X riid=%ls", uFlags, b);
+        }
+        return BindSelection(riid, ppv);
+    }
+    HRESULT STDMETHODCALLTYPE GetSelectionMarkedItem(int* piItem) override {
+        if (!piItem) return E_POINTER;
+        if (paths_.empty()) return E_FAIL;
+        *piItem = 0; return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetFocusedItem(int* piItem) override {
+        if (!piItem) return E_POINTER;
+        if (paths_.empty()) return E_FAIL;
+        *piItem = 0; return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetItemPosition(PCUITEMID_CHILD, POINT*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetSpacing(POINT*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetDefaultSpacing(POINT*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetAutoArrange() override { return S_FALSE; }
+    HRESULT STDMETHODCALLTYPE SelectItem(int, DWORD) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE SelectAndPositionItems(UINT, PCUITEMID_CHILD_ARRAY, POINT*, DWORD) override { return S_OK; }
+
+    // IFolderView2
+    HRESULT STDMETHODCALLTYPE SetGroupBy(REFPROPERTYKEY, BOOL) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetGroupBy(PROPERTYKEY*, BOOL*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetViewProperty(PCUITEMID_CHILD, REFPROPERTYKEY, REFPROPVARIANT) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetViewProperty(PCUITEMID_CHILD, REFPROPERTYKEY, PROPVARIANT*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetTileViewProperties(PCUITEMID_CHILD, LPCWSTR) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetExtendedTileViewProperties(PCUITEMID_CHILD, LPCWSTR) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetText(FVTEXTTYPE, LPCWSTR) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetCurrentFolderFlags(DWORD, DWORD) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetCurrentFolderFlags(DWORD* p) override { if (!p) return E_POINTER; *p = 0; return S_OK; }
+    HRESULT STDMETHODCALLTYPE GetSortColumnCount(int* p) override { if (!p) return E_POINTER; *p = 0; return S_OK; }
+    HRESULT STDMETHODCALLTYPE SetSortColumns(const SORTCOLUMN*, int) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetSortColumns(SORTCOLUMN*, int) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetItem(int iItem, REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        *ppv = nullptr;
+        if (iItem < 0 || static_cast<size_t>(iItem) >= paths_.size()) return E_INVALIDARG;
+        return SHCreateItemFromParsingName(paths_[iItem].c_str(), nullptr, riid, ppv);
+    }
+    HRESULT STDMETHODCALLTYPE GetVisibleItem(int iStart, BOOL, int* piItem) override {
+        return GetSelectedItem(iStart, piItem);
+    }
+    HRESULT STDMETHODCALLTYPE GetSelectedItem(int iStart, int* piItem) override {
+        if (!piItem) return E_POINTER;
+        int next = (iStart < 0) ? 0 : (iStart + 1);
+        if (static_cast<size_t>(next) < paths_.size()) { *piItem = next; return S_OK; }
+        *piItem = -1; return E_FAIL;
+    }
+    HRESULT STDMETHODCALLTYPE GetSelection(BOOL, IShellItemArray** ppsia) override {
+        if (GetSettingsCopy().debugLog) Wh_Log(L"[ArkePicker] ArkeShellView::GetSelection count=%zu", paths_.size());
+        return CreateShellItemArrayFromPaths(paths_, ppsia);
+    }
+    HRESULT STDMETHODCALLTYPE GetSelectionState(PCUITEMID_CHILD, DWORD* pdwFlags) override {
+        if (!pdwFlags) return E_POINTER;
+        *pdwFlags = SVSI_SELECT; return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE InvokeVerbOnSelection(LPCSTR) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetViewModeAndIconSize(FOLDERVIEWMODE, int) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetViewModeAndIconSize(FOLDERVIEWMODE* m, int* s) override {
+        if (m) *m = FVM_DETAILS;
+        if (s) *s = 16;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetGroupSubsetCount(UINT) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetGroupSubsetCount(UINT* p) override { if (!p) return E_POINTER; *p = 0; return S_OK; }
+    HRESULT STDMETHODCALLTYPE SetRedraw(BOOL) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE IsMoveInSameFolder() override { return S_FALSE; }
+    HRESULT STDMETHODCALLTYPE DoRename() override { return E_NOTIMPL; }
+};
+
+class ArkeShellBrowser final : public IShellBrowser {
+    std::atomic<ULONG> refs_{1};
+    std::vector<std::wstring> paths_;
+    HWND hwnd_ = nullptr;
+    ~ArkeShellBrowser() = default;
+public:
+    ArkeShellBrowser(std::vector<std::wstring> paths, HWND hwnd) : paths_(std::move(paths)), hwnd_(hwnd) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        *ppv = nullptr;
+        void* caller = __builtin_return_address(0);
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_IOleWindow) || IsEqualIID(riid, IID_IShellBrowser)) {
+            LogQi(L"ArkeShellBrowser", riid, L"IShellBrowser", caller);
+            *ppv = static_cast<IShellBrowser*>(this);
+            AddRef();
+            return S_OK;
+        }
+        LogQi(L"ArkeShellBrowser", riid, L"unknown", caller);
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++refs_; }
+    ULONG STDMETHODCALLTYPE Release() override { ULONG n = --refs_; if (n == 0) delete this; return n; }
+    HRESULT STDMETHODCALLTYPE GetWindow(HWND* phwnd) override {
+        if (!phwnd) return E_POINTER;
+        *phwnd = hwnd_;
+        return hwnd_ ? S_OK : E_FAIL;
+    }
+    HRESULT STDMETHODCALLTYPE ContextSensitiveHelp(BOOL) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE InsertMenusSB(HMENU, LPOLEMENUGROUPWIDTHS) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetMenuSB(HMENU, HOLEMENU, HWND) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE RemoveMenusSB(HMENU) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetStatusTextSB(LPCWSTR) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE EnableModelessSB(BOOL) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE TranslateAcceleratorSB(MSG*, WORD) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE BrowseObject(PCUIDLIST_RELATIVE, UINT) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetViewStateStream(DWORD, IStream**) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetControlWindow(UINT, HWND* p) override { if (p) *p = nullptr; return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SendControlMsg(UINT, UINT, WPARAM, LPARAM, LRESULT*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE QueryActiveShellView(IShellView** ppshv) override {
+        if (!ppshv) return E_POINTER;
+        if (GetSettingsCopy().debugLog) Wh_Log(L"[ArkePicker] ArkeShellBrowser::QueryActiveShellView count=%zu", paths_.size());
+        *ppshv = new ArkeShellView(paths_, hwnd_);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE OnViewWindowActive(IShellView*) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE SetToolbarItems(LPTBBUTTONSB, UINT, UINT) override { return E_NOTIMPL; }
+};
+
 class OpenDialogProxy final : public IFileOpenDialog {
     std::atomic<ULONG> refs_{1};
     IFileOpenDialog* inner_ = nullptr;
+    IFileDialog2* inner2_ = nullptr;
+    IServiceProvider* innerSp_ = nullptr;
+    IOleWindow* innerOw_ = nullptr;
+    FileDialog2Bridge<OpenDialogProxy> dialog2_{this};
+    ServiceProviderBridge<OpenDialogProxy> spBridge_{this};
+    OleWindowBridge<OpenDialogProxy> owBridge_{this};
     DWORD options_ = 0;
     std::wstring title_, folder_, fileName_, defaultExt_, okLabel_;
     std::vector<FilterPair> filters_;
@@ -523,24 +948,80 @@ class OpenDialogProxy final : public IFileOpenDialog {
     std::vector<std::wstring> chosenPaths_;
 
     ~OpenDialogProxy() {
+        if (GetSettingsCopy().debugLog) {
+            Wh_Log(L"[ArkePicker] ~OpenDialogProxy usedArke=%d paths=%zu", usedArke_ ? 1 : 0, chosenPaths_.size());
+        }
         for (auto& kv : listeners_) if (kv.second) kv.second->Release();
+        if (innerOw_) innerOw_->Release();
+        if (innerSp_) innerSp_->Release();
+        if (inner2_) inner2_->Release();
         if (inner_) inner_->Release();
     }
 
 public:
     explicit OpenDialogProxy(IFileOpenDialog* inner) : inner_(inner) {
-        if (inner_) { inner_->AddRef(); inner_->GetOptions(&options_); }
+        if (inner_) {
+            inner_->AddRef();
+            inner_->GetOptions(&options_);
+            inner_->QueryInterface(IID_PPV_ARGS(&inner2_));
+            inner_->QueryInterface(IID_PPV_ARGS(&innerSp_));
+            inner_->QueryInterface(IID_PPV_ARGS(&innerOw_));
+        }
+    }
+
+    HRESULT ForwardSetCancelButtonLabel(LPCWSTR s) { return inner2_ ? inner2_->SetCancelButtonLabel(s) : S_OK; }
+    HRESULT ForwardSetNavigationRoot(IShellItem* i) { return inner2_ ? inner2_->SetNavigationRoot(i) : S_OK; }
+    HRESULT ForwardQueryService(REFGUID guidService, REFIID riid, void** ppv) {
+        if (usedArke_ && IsEqualGUID(guidService, SID_STopLevelBrowser)) {
+            ArkeShellBrowser* sb = new ArkeShellBrowser(chosenPaths_, nullptr);
+            HRESULT hr = sb->QueryInterface(riid, ppv);
+            sb->Release();
+            return hr;
+        }
+        return innerSp_ ? innerSp_->QueryService(guidService, riid, ppv) : E_NOINTERFACE;
+    }
+    HRESULT ForwardGetWindow(HWND* phwnd) {
+        if (usedArke_) {
+            if (!phwnd) return E_POINTER;
+            *phwnd = nullptr;
+            return E_FAIL;
+        }
+        return innerOw_ ? innerOw_->GetWindow(phwnd) : E_FAIL;
+    }
+    HRESULT ForwardContextSensitiveHelp(BOOL f) {
+        return innerOw_ ? innerOw_->ContextSensitiveHelp(f) : E_NOTIMPL;
     }
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
         *ppv = nullptr;
+        void* caller = __builtin_return_address(0);
         if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_IModalWindow) ||
             IsEqualIID(riid, IID_IFileDialog) || IsEqualIID(riid, IID_IFileOpenDialog)) {
+            LogQi(L"OpenDialogProxy", riid, L"self", caller);
             *ppv = static_cast<IFileOpenDialog*>(this);
             AddRef();
             return S_OK;
         }
+        if (IsEqualIID(riid, IID_IFileDialog2)) {
+            LogQi(L"OpenDialogProxy", riid, L"dialog2", caller);
+            *ppv = static_cast<IFileDialog2*>(&dialog2_);
+            AddRef();
+            return S_OK;
+        }
+        if (IsEqualIID(riid, IID_IServiceProvider) && innerSp_) {
+            LogQi(L"OpenDialogProxy", riid, L"sp", caller);
+            *ppv = static_cast<IServiceProvider*>(&spBridge_);
+            AddRef();
+            return S_OK;
+        }
+        if (IsEqualIID(riid, IID_IOleWindow) && innerOw_) {
+            LogQi(L"OpenDialogProxy", riid, L"ow", caller);
+            *ppv = static_cast<IOleWindow*>(&owBridge_);
+            AddRef();
+            return S_OK;
+        }
+        LogQi(L"OpenDialogProxy", riid, L"passthrough", caller);
         return inner_ ? inner_->QueryInterface(riid, ppv) : E_NOINTERFACE;
     }
     ULONG STDMETHODCALLTYPE AddRef() override { return ++refs_; }
@@ -560,6 +1041,11 @@ public:
         }
         DebugLog(pickFolder ? L"IFileOpenDialog::Show (Folder) -> Arke Native Picker"
                             : L"IFileOpenDialog::Show -> Arke Native Picker");
+        if (GetSettingsCopy().debugLog) {
+            Wh_Log(L"[ArkePicker] IFileOpenDialog::Show options=0x%08lX multi=%d listeners=%zu from=%ls",
+                   options_, (options_ & FOS_ALLOWMULTISELECT) ? 1 : 0, listeners_.size(),
+                   ModuleNameFromAddr(__builtin_return_address(0)).c_str());
+        }
 
         PickRequest req;
         req.ownerHwnd = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(hwndOwner));
@@ -578,6 +1064,11 @@ public:
         PickResponse res = CallArkePicker(req);
         if (dis) { EnableWindow(hwndOwner, TRUE); SetForegroundWindow(hwndOwner); }
 
+        if (GetSettingsCopy().debugLog) {
+            Wh_Log(L"[ArkePicker] CallArkePicker returned status=%u count=%zu first=%ls",
+                   static_cast<unsigned>(res.status), res.paths.size(),
+                   res.paths.empty() ? L"<none>" : res.paths[0].c_str());
+        }
         if (res.status == PickStatus::Selected && !res.paths.empty()) {
             chosenPaths_ = std::move(res.paths);
             fileTypeIndex_ = res.filterIndex;
@@ -588,10 +1079,23 @@ public:
             for (auto& kv : snap) {
                 if (kv.second) {
                     if (!rejected) {
-                        kv.second->OnSelectionChange(this);
+                        if (GetSettingsCopy().debugLog) Wh_Log(L"[ArkePicker] Show -> calling OnFolderChange");
+                        HRESULT fcHr = kv.second->OnFolderChange(this);
+                        if (GetSettingsCopy().debugLog) {
+                            Wh_Log(L"[ArkePicker] Show -> OnFolderChange=0x%08lX, calling OnSelectionChange",
+                                   static_cast<unsigned long>(fcHr));
+                        }
+                        HRESULT selHr = kv.second->OnSelectionChange(this);
+                        if (GetSettingsCopy().debugLog) {
+                            Wh_Log(L"[ArkePicker] Show -> OnSelectionChange=0x%08lX, calling OnFileOk",
+                                   static_cast<unsigned long>(selHr));
+                        }
                         // Per MSDN IFileDialogEvents::OnFileOk: only S_FALSE rejects;
                         // S_OK and E_NOTIMPL (used by Chromium/Electron apps like QQ) accept.
                         HRESULT evHr = kv.second->OnFileOk(this);
+                        if (GetSettingsCopy().debugLog) {
+                            Wh_Log(L"[ArkePicker] Show -> OnFileOk=0x%08lX", static_cast<unsigned long>(evHr));
+                        }
                         if (evHr == S_FALSE) rejected = true;
                     }
                     kv.second->Release();
@@ -602,6 +1106,7 @@ public:
                 usedArke_ = false;
                 return HRESULT_FROM_WIN32(ERROR_CANCELLED);
             }
+            if (GetSettingsCopy().debugLog) Wh_Log(L"[ArkePicker] OpenDialogProxy::Show returning S_OK");
             return S_OK;
         }
         if (res.status == PickStatus::Cancelled) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
@@ -615,25 +1120,44 @@ public:
     }
     HRESULT STDMETHODCALLTYPE SetFileTypeIndex(UINT i) override { fileTypeIndex_ = i; return inner_ ? inner_->SetFileTypeIndex(i) : S_OK; }
     HRESULT STDMETHODCALLTYPE GetFileTypeIndex(UINT* p) override {
+        if (GetSettingsCopy().debugLog) Wh_Log(L"[ArkePicker] GetFileTypeIndex called usedArke=%d", usedArke_ ? 1 : 0);
         if (usedArke_) { if (!p) return E_POINTER; *p = fileTypeIndex_ ? fileTypeIndex_ : 1; return S_OK; }
         return inner_ ? inner_->GetFileTypeIndex(p) : E_FAIL;
     }
     HRESULT STDMETHODCALLTYPE Advise(IFileDialogEvents* ev, DWORD* c) override {
         if (!inner_) return E_FAIL;
-        DWORD cookie = 0; HRESULT hr = inner_->Advise(ev, &cookie);
+        DWORD cookie = 0;
+        HRESULT hr = inner_->Advise(ev, &cookie);
         if (SUCCEEDED(hr)) { if (ev) { ev->AddRef(); listeners_.emplace_back(cookie, ev); } if (c) *c = cookie; }
+        if (GetSettingsCopy().debugLog) {
+            Wh_Log(L"[ArkePicker] Advise hr=0x%08lX cookie=%lu from=%ls",
+                   static_cast<unsigned long>(hr), cookie, ModuleNameFromAddr(__builtin_return_address(0)).c_str());
+        }
         return hr;
     }
     HRESULT STDMETHODCALLTYPE Unadvise(DWORD c) override {
+        if (GetSettingsCopy().debugLog) {
+            Wh_Log(L"[ArkePicker] Unadvise called cookie=%lu from=%ls",
+                   c, ModuleNameFromAddr(__builtin_return_address(0)).c_str());
+        }
         auto it = std::find_if(listeners_.begin(), listeners_.end(), [c](const auto& kv) { return kv.first == c; });
         if (it != listeners_.end()) { if (it->second) it->second->Release(); listeners_.erase(it); }
         return inner_ ? inner_->Unadvise(c) : S_OK;
     }
     HRESULT STDMETHODCALLTYPE SetOptions(FILEOPENDIALOGOPTIONS f) override { options_ = f; return inner_ ? inner_->SetOptions(f) : S_OK; }
-    HRESULT STDMETHODCALLTYPE GetOptions(FILEOPENDIALOGOPTIONS* p) override { return inner_ ? inner_->GetOptions(p) : E_FAIL; }
+    HRESULT STDMETHODCALLTYPE GetOptions(FILEOPENDIALOGOPTIONS* p) override {
+        HRESULT hr = inner_ ? inner_->GetOptions(p) : E_FAIL;
+        if (GetSettingsCopy().debugLog) {
+            Wh_Log(L"[ArkePicker] GetOptions hr=0x%08lX val=0x%08lX from=%ls",
+                   static_cast<unsigned long>(hr), p ? static_cast<unsigned long>(*p) : 0UL,
+                   ModuleNameFromAddr(__builtin_return_address(0)).c_str());
+        }
+        return hr;
+    }
     HRESULT STDMETHODCALLTYPE SetDefaultFolder(IShellItem* i) override { auto p = ShellItemPath(i); if (!p.empty() && folder_.empty()) folder_ = p; return inner_ ? inner_->SetDefaultFolder(i) : S_OK; }
     HRESULT STDMETHODCALLTYPE SetFolder(IShellItem* i) override { auto p = ShellItemPath(i); if (!p.empty()) folder_ = p; return inner_ ? inner_->SetFolder(i) : S_OK; }
     HRESULT STDMETHODCALLTYPE GetFolder(IShellItem** ppsi) override {
+        if (GetSettingsCopy().debugLog) Wh_Log(L"[ArkePicker] GetFolder called usedArke=%d", usedArke_ ? 1 : 0);
         if (usedArke_ && !chosenPaths_.empty()) {
             std::wstring p = chosenPaths_.front();
             DWORD a = GetFileAttributesW(p.c_str());
@@ -644,11 +1168,13 @@ public:
         return inner_ ? inner_->GetFolder(ppsi) : E_FAIL;
     }
     HRESULT STDMETHODCALLTYPE GetCurrentSelection(IShellItem** ppsi) override {
+        if (GetSettingsCopy().debugLog) Wh_Log(L"[ArkePicker] GetCurrentSelection called usedArke=%d", usedArke_ ? 1 : 0);
         if (usedArke_ && !chosenPaths_.empty()) return CreateShellItemForPath(chosenPaths_.front(), false, ppsi);
         return inner_ ? inner_->GetCurrentSelection(ppsi) : E_FAIL;
     }
     HRESULT STDMETHODCALLTYPE SetFileName(LPCWSTR n) override { fileName_ = n ? n : L""; return inner_ ? inner_->SetFileName(n) : S_OK; }
     HRESULT STDMETHODCALLTYPE GetFileName(LPWSTR* n) override {
+        if (GetSettingsCopy().debugLog) Wh_Log(L"[ArkePicker] GetFileName called usedArke=%d", usedArke_ ? 1 : 0);
         if (usedArke_ && !chosenPaths_.empty()) { if (!n) return E_POINTER; return SHStrDupW(PathFindFileNameW(chosenPaths_.front().c_str()), n); }
         return inner_ ? inner_->GetFileName(n) : E_FAIL;
     }
@@ -656,34 +1182,44 @@ public:
     HRESULT STDMETHODCALLTYPE SetOkButtonLabel(LPCWSTR t) override { okLabel_ = t ? t : L""; return inner_ ? inner_->SetOkButtonLabel(t) : S_OK; }
     HRESULT STDMETHODCALLTYPE SetFileNameLabel(LPCWSTR t) override { return inner_ ? inner_->SetFileNameLabel(t) : S_OK; }
     HRESULT STDMETHODCALLTYPE GetResult(IShellItem** ppsi) override {
+        if (GetSettingsCopy().debugLog) {
+            Wh_Log(L"[ArkePicker] GetResult ENTER usedArke=%d from=%ls",
+                   usedArke_ ? 1 : 0, ModuleNameFromAddr(__builtin_return_address(0)).c_str());
+        }
         if (!usedArke_) return inner_ ? inner_->GetResult(ppsi) : E_FAIL;
         if (chosenPaths_.empty()) return E_FAIL;
-        return CreateShellItemForPath(chosenPaths_.front(), false, ppsi);
+        HRESULT hr = CreateShellItemForPath(chosenPaths_.front(), false, ppsi);
+        if (GetSettingsCopy().debugLog) {
+            Wh_Log(L"[ArkePicker] GetResult -> hr=0x%08lX path=%ls", static_cast<unsigned long>(hr), chosenPaths_.front().c_str());
+        }
+        return hr;
     }
     HRESULT STDMETHODCALLTYPE AddPlace(IShellItem* i, FDAP f) override { return inner_ ? inner_->AddPlace(i, f) : S_OK; }
     HRESULT STDMETHODCALLTYPE SetDefaultExtension(LPCWSTR e) override { defaultExt_ = e ? e : L""; return inner_ ? inner_->SetDefaultExtension(e) : S_OK; }
-    HRESULT STDMETHODCALLTYPE Close(HRESULT hr) override { return inner_ ? inner_->Close(hr) : S_OK; }
+    HRESULT STDMETHODCALLTYPE Close(HRESULT hr) override {
+        if (GetSettingsCopy().debugLog) {
+            Wh_Log(L"[ArkePicker] Close(0x%08lX) from=%ls", static_cast<unsigned long>(hr),
+                   ModuleNameFromAddr(__builtin_return_address(0)).c_str());
+        }
+        return inner_ ? inner_->Close(hr) : S_OK;
+    }
     HRESULT STDMETHODCALLTYPE SetClientGuid(REFGUID g) override { return inner_ ? inner_->SetClientGuid(g) : S_OK; }
     HRESULT STDMETHODCALLTYPE ClearClientData() override { return inner_ ? inner_->ClearClientData() : S_OK; }
     HRESULT STDMETHODCALLTYPE SetFilter(IShellItemFilter* f) override { return inner_ ? inner_->SetFilter(f) : S_OK; }
     HRESULT STDMETHODCALLTYPE GetResults(IShellItemArray** ppenum) override {
-        if (!usedArke_) return inner_ ? inner_->GetResults(ppenum) : E_FAIL;
-        if (!ppenum) return E_POINTER;
-        *ppenum = nullptr;
-        if (chosenPaths_.empty()) return E_FAIL;
-        std::vector<PCIDLIST_ABSOLUTE> pidls;
-        HRESULT hr = S_OK;
-        for (const auto& path : chosenPaths_) {
-            PIDLIST_ABSOLUTE pidl = nullptr;
-            hr = SHParseDisplayName(path.c_str(), nullptr, &pidl, 0, nullptr);
-            if (FAILED(hr) || !pidl) { hr = FAILED(hr) ? hr : E_FAIL; break; }
-            pidls.push_back(pidl);
+        if (GetSettingsCopy().debugLog) {
+            Wh_Log(L"[ArkePicker] GetResults ENTER usedArke=%d from=%ls",
+                   usedArke_ ? 1 : 0, ModuleNameFromAddr(__builtin_return_address(0)).c_str());
         }
-        if (SUCCEEDED(hr)) hr = SHCreateShellItemArrayFromIDLists(static_cast<UINT>(pidls.size()), pidls.data(), ppenum);
-        for (PCIDLIST_ABSOLUTE p : pidls) CoTaskMemFree(const_cast<PIDLIST_ABSOLUTE>(p));
+        if (!usedArke_) return inner_ ? inner_->GetResults(ppenum) : E_FAIL;
+        HRESULT hr = CreateShellItemArrayFromPaths(chosenPaths_, ppenum);
+        if (GetSettingsCopy().debugLog) {
+            Wh_Log(L"[ArkePicker] GetResults(count=%zu) -> hr=0x%08lX", chosenPaths_.size(), static_cast<unsigned long>(hr));
+        }
         return hr;
     }
     HRESULT STDMETHODCALLTYPE GetSelectedItems(IShellItemArray** ppsai) override {
+        if (GetSettingsCopy().debugLog) Wh_Log(L"[ArkePicker] GetSelectedItems called usedArke=%d", usedArke_ ? 1 : 0);
         return usedArke_ ? GetResults(ppsai) : (inner_ ? inner_->GetSelectedItems(ppsai) : E_FAIL);
     }
 };
@@ -691,6 +1227,8 @@ public:
 class SaveDialogProxy final : public IFileSaveDialog {
     std::atomic<ULONG> refs_{1};
     IFileSaveDialog* inner_ = nullptr;
+    IFileDialog2* inner2_ = nullptr;
+    FileDialog2Bridge<SaveDialogProxy> dialog2_{this};
     DWORD options_ = 0;
     std::wstring title_, folder_, fileName_, defaultExt_, okLabel_;
     std::vector<FilterPair> filters_;
@@ -701,13 +1239,21 @@ class SaveDialogProxy final : public IFileSaveDialog {
 
     ~SaveDialogProxy() {
         for (auto& kv : listeners_) if (kv.second) kv.second->Release();
+        if (inner2_) inner2_->Release();
         if (inner_) inner_->Release();
     }
 
 public:
     explicit SaveDialogProxy(IFileSaveDialog* inner) : inner_(inner) {
-        if (inner_) { inner_->AddRef(); inner_->GetOptions(&options_); }
+        if (inner_) {
+            inner_->AddRef();
+            inner_->GetOptions(&options_);
+            inner_->QueryInterface(IID_PPV_ARGS(&inner2_));
+        }
     }
+
+    HRESULT ForwardSetCancelButtonLabel(LPCWSTR s) { return inner2_ ? inner2_->SetCancelButtonLabel(s) : S_OK; }
+    HRESULT ForwardSetNavigationRoot(IShellItem* i) { return inner2_ ? inner2_->SetNavigationRoot(i) : S_OK; }
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
@@ -718,6 +1264,12 @@ public:
             AddRef();
             return S_OK;
         }
+        if (IsEqualIID(riid, IID_IFileDialog2)) {
+            *ppv = static_cast<IFileDialog2*>(&dialog2_);
+            AddRef();
+            return S_OK;
+        }
+        LogUnknownQi(L"SaveDialogProxy", riid);
         return inner_ ? inner_->QueryInterface(riid, ppv) : E_NOINTERFACE;
     }
     ULONG STDMETHODCALLTYPE AddRef() override { return ++refs_; }
@@ -786,22 +1338,40 @@ public:
     }
     HRESULT STDMETHODCALLTYPE SetFileTypeIndex(UINT i) override { fileTypeIndex_ = i; return inner_ ? inner_->SetFileTypeIndex(i) : S_OK; }
     HRESULT STDMETHODCALLTYPE GetFileTypeIndex(UINT* p) override {
+        if (GetSettingsCopy().debugLog) Wh_Log(L"[ArkePicker] GetFileTypeIndex called usedArke=%d", usedArke_ ? 1 : 0);
         if (usedArke_) { if (!p) return E_POINTER; *p = fileTypeIndex_ ? fileTypeIndex_ : 1; return S_OK; }
         return inner_ ? inner_->GetFileTypeIndex(p) : E_FAIL;
     }
     HRESULT STDMETHODCALLTYPE Advise(IFileDialogEvents* ev, DWORD* c) override {
         if (!inner_) return E_FAIL;
-        DWORD cookie = 0; HRESULT hr = inner_->Advise(ev, &cookie);
+        DWORD cookie = 0;
+        HRESULT hr = inner_->Advise(ev, &cookie);
         if (SUCCEEDED(hr)) { if (ev) { ev->AddRef(); listeners_.emplace_back(cookie, ev); } if (c) *c = cookie; }
+        if (GetSettingsCopy().debugLog) {
+            Wh_Log(L"[ArkePicker] Advise hr=0x%08lX cookie=%lu from=%ls",
+                   static_cast<unsigned long>(hr), cookie, ModuleNameFromAddr(__builtin_return_address(0)).c_str());
+        }
         return hr;
     }
     HRESULT STDMETHODCALLTYPE Unadvise(DWORD c) override {
+        if (GetSettingsCopy().debugLog) {
+            Wh_Log(L"[ArkePicker] Unadvise called cookie=%lu from=%ls",
+                   c, ModuleNameFromAddr(__builtin_return_address(0)).c_str());
+        }
         auto it = std::find_if(listeners_.begin(), listeners_.end(), [c](const auto& kv) { return kv.first == c; });
         if (it != listeners_.end()) { if (it->second) it->second->Release(); listeners_.erase(it); }
         return inner_ ? inner_->Unadvise(c) : S_OK;
     }
     HRESULT STDMETHODCALLTYPE SetOptions(FILEOPENDIALOGOPTIONS f) override { options_ = f; return inner_ ? inner_->SetOptions(f) : S_OK; }
-    HRESULT STDMETHODCALLTYPE GetOptions(FILEOPENDIALOGOPTIONS* p) override { return inner_ ? inner_->GetOptions(p) : E_FAIL; }
+    HRESULT STDMETHODCALLTYPE GetOptions(FILEOPENDIALOGOPTIONS* p) override {
+        HRESULT hr = inner_ ? inner_->GetOptions(p) : E_FAIL;
+        if (GetSettingsCopy().debugLog) {
+            Wh_Log(L"[ArkePicker] GetOptions hr=0x%08lX val=0x%08lX from=%ls",
+                   static_cast<unsigned long>(hr), p ? static_cast<unsigned long>(*p) : 0UL,
+                   ModuleNameFromAddr(__builtin_return_address(0)).c_str());
+        }
+        return hr;
+    }
     HRESULT STDMETHODCALLTYPE SetDefaultFolder(IShellItem* i) override { auto p = ShellItemPath(i); if (!p.empty() && folder_.empty()) folder_ = p; return inner_ ? inner_->SetDefaultFolder(i) : S_OK; }
     HRESULT STDMETHODCALLTYPE SetFolder(IShellItem* i) override { auto p = ShellItemPath(i); if (!p.empty()) folder_ = p; return inner_ ? inner_->SetFolder(i) : S_OK; }
     HRESULT STDMETHODCALLTYPE GetFolder(IShellItem** ppsi) override {
@@ -831,7 +1401,13 @@ public:
     }
     HRESULT STDMETHODCALLTYPE AddPlace(IShellItem* i, FDAP f) override { return inner_ ? inner_->AddPlace(i, f) : S_OK; }
     HRESULT STDMETHODCALLTYPE SetDefaultExtension(LPCWSTR e) override { defaultExt_ = e ? e : L""; return inner_ ? inner_->SetDefaultExtension(e) : S_OK; }
-    HRESULT STDMETHODCALLTYPE Close(HRESULT hr) override { return inner_ ? inner_->Close(hr) : S_OK; }
+    HRESULT STDMETHODCALLTYPE Close(HRESULT hr) override {
+        if (GetSettingsCopy().debugLog) {
+            Wh_Log(L"[ArkePicker] Close(0x%08lX) from=%ls", static_cast<unsigned long>(hr),
+                   ModuleNameFromAddr(__builtin_return_address(0)).c_str());
+        }
+        return inner_ ? inner_->Close(hr) : S_OK;
+    }
     HRESULT STDMETHODCALLTYPE SetClientGuid(REFGUID g) override { return inner_ ? inner_->SetClientGuid(g) : S_OK; }
     HRESULT STDMETHODCALLTYPE ClearClientData() override { return inner_ ? inner_->ClearClientData() : S_OK; }
     HRESULT STDMETHODCALLTYPE SetFilter(IShellItemFilter* f) override { return inner_ ? inner_->SetFilter(f) : S_OK; }
@@ -862,7 +1438,8 @@ CoCreateInstanceFn g_origCoCreateInstance = nullptr;
 CoCreateInstanceExFn g_origCoCreateInstanceEx = nullptr;
 
 bool IsSupportedDialogIid(REFIID riid, bool isSave) {
-    return IsEqualIID(riid, IID_IFileDialog) || IsEqualIID(riid, IID_IModalWindow) || IsEqualIID(riid, IID_IUnknown) ||
+    return IsEqualIID(riid, IID_IFileDialog) || IsEqualIID(riid, IID_IFileDialog2) ||
+           IsEqualIID(riid, IID_IModalWindow) || IsEqualIID(riid, IID_IUnknown) ||
            (isSave ? IsEqualIID(riid, IID_IFileSaveDialog) : IsEqualIID(riid, IID_IFileOpenDialog));
 }
 
@@ -889,6 +1466,13 @@ HRESULT WrapComDialog(REFCLSID rclsid, DWORD dwClsContext, bool isSave, IUnknown
 HRESULT WINAPI CoCreateInstanceHook(REFCLSID rclsid, LPUNKNOWN pUnkOuter, DWORD dwClsContext, REFIID riid, LPVOID* ppv) {
     bool isOpen = IsEqualCLSID(rclsid, CLSID_FileOpenDialog);
     bool isSave = IsEqualCLSID(rclsid, CLSID_FileSaveDialog);
+    if ((isOpen || isSave) && GetSettingsCopy().debugLog) {
+        wchar_t buf[64] = {};
+        StringFromGUID2(riid, buf, 64);
+        Wh_Log(L"[ArkePicker] CoCreateInstance %ls riid=%ls bypass=%d from=%ls",
+               isOpen ? L"Open" : L"Save", buf, g_bypassHooks ? 1 : 0,
+               ModuleNameFromAddr(__builtin_return_address(0)).c_str());
+    }
     if (!g_unloading && !g_bypassHooks && !pUnkOuter && ppv && (isOpen || isSave) && IsSupportedDialogIid(riid, isSave)) {
         ActiveSession session;
         if (session) {
@@ -976,6 +1560,11 @@ BOOL HandleOfnW(LPOPENFILENAMEW lpofn, bool isSave) {
     g_customCommDlgError = 0;
     auto callNative = [&]() -> BOOL { BypassGuard g; return isSave ? g_origGetSaveFileNameW(lpofn) : g_origGetOpenFileNameW(lpofn); };
     Settings cfg = GetSettingsCopy();
+    if (cfg.debugLog) {
+        Wh_Log(L"[ArkePicker] HandleOfnW ENTER isSave=%d Flags=0x%08lX nMaxFile=%lu bypass=%d from=%ls",
+               isSave ? 1 : 0, lpofn ? lpofn->Flags : 0UL, lpofn ? lpofn->nMaxFile : 0UL,
+               g_bypassHooks ? 1 : 0, ModuleNameFromAddr(__builtin_return_address(0)).c_str());
+    }
     if (g_unloading || g_bypassHooks || !lpofn || !lpofn->lpstrFile || lpofn->nMaxFile < 4 ||
         (isSave ? !cfg.interceptSaveFile : !cfg.interceptOpenFile) ||
         (lpofn->Flags & (OFN_ENABLETEMPLATE | OFN_ENABLETEMPLATEHANDLE))) {
@@ -984,6 +1573,10 @@ BOOL HandleOfnW(LPOPENFILENAMEW lpofn, bool isSave) {
     ActiveSession session;
     if (!session) return callNative();
     DebugLog(isSave ? L"GetSaveFileNameW -> Arke Native Picker" : L"GetOpenFileNameW -> Arke Native Picker");
+    if (GetSettingsCopy().debugLog) {
+        Wh_Log(L"[ArkePicker] HandleOfnW isSave=%d Flags=0x%08lX nMaxFile=%lu",
+               isSave ? 1 : 0, lpofn->Flags, lpofn->nMaxFile);
+    }
 
     PickRequest req;
     req.ownerHwnd = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(lpofn->hwndOwner));
@@ -1001,6 +1594,11 @@ BOOL HandleOfnW(LPOPENFILENAMEW lpofn, bool isSave) {
     if (dis) EnableWindow(lpofn->hwndOwner, FALSE);
     PickResponse res = CallArkePicker(req);
     if (dis) { EnableWindow(lpofn->hwndOwner, TRUE); SetForegroundWindow(lpofn->hwndOwner); }
+    if (GetSettingsCopy().debugLog) {
+        Wh_Log(L"[ArkePicker] HandleOfnW CallArkePicker status=%u count=%zu first=%ls",
+               static_cast<unsigned>(res.status), res.paths.size(),
+               res.paths.empty() ? L"<none>" : res.paths[0].c_str());
+    }
 
     if (res.status == PickStatus::Cancelled) { g_hasCustomCommDlgError = true; g_customCommDlgError = 0; return FALSE; }
     if (res.status != PickStatus::Selected || res.paths.empty()) {
@@ -1073,6 +1671,11 @@ BOOL HandleOfnA(LPOPENFILENAMEA lpofn, bool isSave) {
     if (dis) EnableWindow(lpofn->hwndOwner, FALSE);
     PickResponse res = CallArkePicker(req);
     if (dis) { EnableWindow(lpofn->hwndOwner, TRUE); SetForegroundWindow(lpofn->hwndOwner); }
+    if (GetSettingsCopy().debugLog) {
+        Wh_Log(L"[ArkePicker] HandleOfnW CallArkePicker status=%u count=%zu first=%ls",
+               static_cast<unsigned>(res.status), res.paths.size(),
+               res.paths.empty() ? L"<none>" : res.paths[0].c_str());
+    }
 
     if (res.status == PickStatus::Cancelled) { g_hasCustomCommDlgError = true; g_customCommDlgError = 0; return FALSE; }
     if (res.status != PickStatus::Selected || res.paths.empty()) {
@@ -1180,7 +1783,8 @@ BOOL Wh_ModInit() {
     exe.resize(len);
     const wchar_t* name = PathFindFileNameW(exe.c_str());
 
-    if (!_wcsicmp(name, L"windhawk.exe") || !_wcsicmp(name, L"arke.exe")) return FALSE;
+    if (!_wcsicmp(name, L"windhawk.exe") || !_wcsicmp(name, L"arke.exe") ||
+        !_wcsicmp(name, L"conhost.exe") || !_wcsicmp(name, L"docker.exe")) return FALSE;
     if (!cfg.explorerDialogs && !_wcsicmp(name, L"explorer.exe")) return FALSE;
 
     const wchar_t* cmd = GetCommandLineW();

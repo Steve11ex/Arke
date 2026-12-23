@@ -32,16 +32,13 @@ GPU-rendered, written in Rust, one small exe.</p>
 
 <div align="center">
 
-### Download
+### Download (Modified Fork · Native GPUI File Picker)
 
-| | x64 | ARM64 |
+| | Windows x64 | Notes |
 | --- | --- | --- |
-| **Installer** | [arke-setup.exe](https://github.com/Koimsurai/Arke/releases/latest/download/arke-setup.exe) | [arke-arm64-setup.exe](https://github.com/Koimsurai/Arke/releases/latest/download/arke-arm64-setup.exe) |
-| **Portable** | [arke.exe](https://github.com/Koimsurai/Arke/releases/latest/download/arke.exe) | [arke-arm64.exe](https://github.com/Koimsurai/Arke/releases/latest/download/arke-arm64.exe) |
+| **Fork Package (with Windhawk Mod)** | [Arke-File-Picker-v0.14.2-win64.zip](https://github.com/Steve11ex/Arke/releases/latest/download/Arke-File-Picker-v0.14.2-win64.zip) | Extract, run `Install.ps1`, then compile & enable the mod in Windhawk |
 
-Not sure which one? Most PCs are x64. Needs Windows 10 version 1809, Windows Server 2019 or later.
-
-[All releases](https://github.com/Koimsurai/Arke/releases) · [Scoop](#install) · [Linux preview](#linux-preview)
+[All Fork Releases](https://github.com/Steve11ex/Arke/releases) · [Windhawk Mod Guide](windhawk/README.md) · [Official Upstream Releases](https://github.com/Koimsurai/Arke/releases)
 
 </div>
 

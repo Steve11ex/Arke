@@ -32,16 +32,13 @@ GPU 渲染，用 Rust 写成，只有一个小小的 exe。</p>
 
 <div align="center">
 
-### 下载
+### 下载（本 Fork 修改版 · 内置原生 GPUI 文件选择器）
 
-| | x64 | ARM64 |
+| | Windows x64 | 说明 |
 | --- | --- | --- |
-| **安装版** | [arke-setup.exe](https://github.com/Koimsurai/Arke/releases/latest/download/arke-setup.exe) | [arke-arm64-setup.exe](https://github.com/Koimsurai/Arke/releases/latest/download/arke-arm64-setup.exe) |
-| **便携版** | [arke.exe](https://github.com/Koimsurai/Arke/releases/latest/download/arke.exe) | [arke-arm64.exe](https://github.com/Koimsurai/Arke/releases/latest/download/arke-arm64.exe) |
+| **修改版成品包（含 Windhawk 模组）** | [Arke-File-Picker-v0.14.2-win64.zip](https://github.com/Steve11ex/Arke/releases/latest/download/Arke-File-Picker-v0.14.2-win64.zip) | 解压后运行 `Install.ps1` 并在 Windhawk 编译启用模组 |
 
-不确定选哪个？大多数电脑是 x64。需要 Windows 10 1809、Windows Server 2019 或更新的版本。
-
-[所有版本](https://github.com/Koimsurai/Arke/releases) · [Scoop](#安装) · [Linux 预览版](#linux-预览版)
+[本 Fork 所有版本](https://github.com/Steve11ex/Arke/releases) · [Windhawk 模组说明](windhawk/README.md) · [官方原版 Arke 下载](https://github.com/Koimsurai/Arke/releases)
 
 </div>
 
